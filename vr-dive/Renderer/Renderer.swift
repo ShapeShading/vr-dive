@@ -80,6 +80,9 @@ class Renderer {
   private static let aizawaParticleCount = 400000
   private static let julia3DParticleCount = 400000
   private var didLogDrawableLayout = false
+  private static let maxFramesInFlight = 3
+  private var multisampleTargets: [(color: MTLTexture, depth: MTLTexture?)?] = [nil, nil, nil]
+  private var multisampleSlot = 0
 
   var startTime: Date = Date()
   private static let attosecondsPerSecond = 1_000_000_000_000_000_000.0
@@ -129,6 +132,15 @@ class Renderer {
       gameManager: self.gameManager
     )
 
+    // Add Starsea (Petit Planet Starsea Voyage)
+    Renderer.addStarsea(
+      to: &controllers,
+      device: device,
+      library: self.library,
+      maxViewCount: maxViewCount,
+      gameManager: self.gameManager
+    )
+
     self.patternControllers = controllers
 
     // Wire up DynamicBox shader loading from the UI.
@@ -168,6 +180,12 @@ class Renderer {
       }
       worldMap.coordinateSink = { [weak self] coordinate in
         self?.patternCoordinator.setMapCurrentCoordinate(coordinate)
+      }
+    }
+
+    if let starsea = controllers[.starsea] as? StarseaRenderer {
+      starsea.statusSink = { [weak self] status in
+        self?.patternCoordinator.setStarseaStatus(status)
       }
     }
   }
@@ -371,7 +389,8 @@ class Renderer {
           mapDetailLevel: patternCoordinator.mapDetailLevel(),
           mapRelocateRequest: patternCoordinator.mapRelocateRequest(),
           mapRelocateGeneration: patternCoordinator.mapRelocateGeneration(),
-          mapImagerySource: patternCoordinator.mapImagerySource()
+          mapImagerySource: patternCoordinator.mapImagerySource(),
+          starseaZoneTheme: patternCoordinator.starseaZoneTheme()
         )
         pattern?.synchronizeState(simulationContext)
 
@@ -607,11 +626,13 @@ class Renderer {
       activePattern.encodeComputePrepass(commandBuffer: commandBuffer, context: prepassContext)
     }
 
+    let requestedSampleCount = pattern?.preferredRasterSampleCount ?? 1
     guard
       let descriptor = makeRenderPassDescriptor(
         for: drawable,
         viewCount: viewCount,
-        clearColor: clearColor
+        clearColor: clearColor,
+        requestedSampleCount: requestedSampleCount
       ),
       let sceneEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor)
     else { return nil }
@@ -637,24 +658,106 @@ class Renderer {
     return commandBuffer
   }
 
+  private func makeMemorylessMultisampleTexture(
+    matching source: MTLTexture,
+    sampleCount: Int
+  ) -> MTLTexture? {
+    let desc = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: source.pixelFormat,
+      width: source.width,
+      height: source.height,
+      mipmapped: false)
+    desc.textureType =
+      source.textureType == .type2DArray ? .type2DMultisampleArray : .type2DMultisample
+    desc.sampleCount = sampleCount
+    desc.arrayLength = source.arrayLength
+    desc.storageMode = .memoryless
+    desc.usage = .renderTarget
+    return device.makeTexture(descriptor: desc)
+  }
+
+  private func acquireMultisampleTargets(
+    colorSource: MTLTexture,
+    depthSource: MTLTexture?,
+    sampleCount: Int
+  ) -> (color: MTLTexture, depth: MTLTexture?)? {
+    let slot = multisampleSlot
+    multisampleSlot = (multisampleSlot + 1) % Self.maxFramesInFlight
+
+    if let cached = multisampleTargets[slot],
+      cached.color.width == colorSource.width,
+      cached.color.height == colorSource.height,
+      cached.color.arrayLength == colorSource.arrayLength,
+      cached.color.pixelFormat == colorSource.pixelFormat,
+      cached.color.sampleCount == sampleCount,
+      (depthSource == nil) == (cached.depth == nil),
+      cached.depth?.width == depthSource?.width,
+      cached.depth?.height == depthSource?.height,
+      cached.depth?.arrayLength == depthSource?.arrayLength
+    {
+      return cached
+    }
+
+    guard let msaaColor = makeMemorylessMultisampleTexture(
+      matching: colorSource, sampleCount: sampleCount)
+    else {
+      return nil
+    }
+    var msaaDepth: MTLTexture? = nil
+    if let depthSource {
+      guard let createdDepth = makeMemorylessMultisampleTexture(
+        matching: depthSource, sampleCount: sampleCount)
+      else {
+        return nil
+      }
+      msaaDepth = createdDepth
+    }
+    let pair = (color: msaaColor, depth: msaaDepth)
+    multisampleTargets[slot] = pair
+    return pair
+  }
+
   private func makeRenderPassDescriptor(
     for drawable: LayerRenderer.Drawable,
     viewCount: Int,
-    clearColor: MTLClearColor
+    clearColor: MTLClearColor,
+    requestedSampleCount: Int = 1
   ) -> MTLRenderPassDescriptor? {
     guard let colorTexture = drawable.colorTextures.first else { return nil }
+    let depthTexture = drawable.depthTextures.first
     let descriptor = MTLRenderPassDescriptor()
+    let sampleCount = MultisampleSupport.resolvedSampleCount(
+      for: device, requested: requestedSampleCount)
 
-    descriptor.colorAttachments[0].texture = colorTexture
-    descriptor.colorAttachments[0].loadAction = .clear
-    descriptor.colorAttachments[0].clearColor = clearColor
-    descriptor.colorAttachments[0].storeAction = .store
+    if sampleCount > 1,
+      let msaa = acquireMultisampleTargets(
+        colorSource: colorTexture, depthSource: depthTexture, sampleCount: sampleCount)
+    {
+      descriptor.colorAttachments[0].texture = msaa.color
+      descriptor.colorAttachments[0].resolveTexture = colorTexture
+      descriptor.colorAttachments[0].loadAction = .clear
+      descriptor.colorAttachments[0].clearColor = clearColor
+      descriptor.colorAttachments[0].storeAction = .multisampleResolve
 
-    if let depthTexture = drawable.depthTextures.first {
-      descriptor.depthAttachment.texture = depthTexture
-      descriptor.depthAttachment.loadAction = .clear
-      descriptor.depthAttachment.storeAction = .store
-      descriptor.depthAttachment.clearDepth = 0.0
+      if let depthTexture, let msaaDepth = msaa.depth {
+        descriptor.depthAttachment.texture = msaaDepth
+        descriptor.depthAttachment.resolveTexture = depthTexture
+        descriptor.depthAttachment.loadAction = .clear
+        descriptor.depthAttachment.clearDepth = 0.0
+        descriptor.depthAttachment.storeAction = .multisampleResolve
+      }
+    } else {
+      descriptor.colorAttachments[0].texture = colorTexture
+      descriptor.colorAttachments[0].loadAction = .clear
+      descriptor.colorAttachments[0].clearColor = clearColor
+      descriptor.colorAttachments[0].storeAction = .store
+
+      if let depthTexture {
+        descriptor.depthAttachment.texture = depthTexture
+        descriptor.depthAttachment.loadAction = .clear
+        descriptor.depthAttachment.storeAction = .store
+        descriptor.depthAttachment.clearDepth = 0.0
+      }
     }
 
     descriptor.rasterizationRateMap = drawable.rasterizationRateMaps.first
@@ -813,7 +916,8 @@ class Renderer {
       deltaTime: delta,
       headTransform: deviceAnchorTransform,
       usesLargeWorldBoost: activePattern == .gyirongDebrisFlow,
-      usesWorldMapMovement: activePattern == .worldMap)
+      usesWorldMapMovement: activePattern == .worldMap,
+      usesStarseaBoatMovement: activePattern == .starsea)
     lastRigUpdateTime = currentTime
   }
 
@@ -1955,6 +2059,26 @@ class Renderer {
     )
     controllers[.snake3D] = snake
     print("[Renderer] Snake3D pattern added.")
+  }
+
+  private static func addStarsea(
+    to controllers: inout [VisualPatternKind: VisualPatternController],
+    device: MTLDevice,
+    library: MTLLibrary,
+    maxViewCount: Int,
+    gameManager: GameManager
+  ) {
+    if let starsea = try? StarseaRenderer(
+      device: device,
+      library: library,
+      maxViewCount: maxViewCount,
+      gameManager: gameManager
+    ) {
+      controllers[.starsea] = starsea
+      print("[Renderer] Starsea Voyage pattern added.")
+    } else {
+      print("[Renderer] Starsea Voyage pattern unavailable.")
+    }
   }
 }
 

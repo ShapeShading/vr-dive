@@ -66,6 +66,14 @@ class GameManager {
   private let worldMapBaseMovementMultiplier: Float = 4.0
   private let worldMapShoulderMovementMultiplier: Float = 8.0
 
+  // Starsea boat navigation profile: smooth sailing speed across the ~500m
+  // Starsea basin, horizontal-plane propulsion (no accidental sky-flight or
+  // underwater diving when tilting head), and a gentle vertical band right
+  // around the boat deck.
+  private let starseaBaseMovementMultiplier: Float = 4.35
+  private let starseaSingleShoulderMultiplier: Float = 2.6
+  private let starseaDualShoulderMultiplier: Float = 4.5
+
   private(set) var playerOffset: SIMD3<Float> = .zero
   private(set) var yawAngle: Float = 0
   private(set) var rigTransform: simd_float4x4 = matrix_identity_float4x4
@@ -77,8 +85,10 @@ class GameManager {
   private(set) var patternNavTransform: simd_float4x4 = matrix_identity_float4x4
   private var lastHeadTransform: simd_float4x4 = matrix_identity_float4x4
 
-  init() {
-    setupControllerObserver()
+  init(enableControllerDiscovery: Bool = true) {
+    if enableControllerDiscovery {
+      setupControllerObserver()
+    }
   }
 
   // MARK: - Tetris Input (PS5 Controller)
@@ -265,6 +275,71 @@ class GameManager {
     controllerQueue.sync { isPatternNavigationActive }
   }
 
+  /// Combined controller yaw (normal rig yaw + virtual pattern-navigation yaw),
+  /// used by boat/vehicle scenes so turning the physical headset looks around
+  /// inside the boat without swinging the hull itself.
+  func effectiveNavigationYaw() -> Float {
+    controllerQueue.sync { wrapAngle(yawAngle + patternNavYaw) }
+  }
+
+  /// Discrete boat-navigation step for window UI controls in the Starsea scene.
+  /// Moves horizontally across the sea surface and clamps vertical offset to the
+  /// near-boat band so UI controls behave identically to gamepad sticks.
+  func applyStarseaBoatStep(
+    forward: Float,
+    right: Float,
+    up: Float,
+    yaw: Float,
+    distance: Float
+  ) {
+    controllerQueue.sync {
+      if isPatternNavigationActive {
+        patternNavYaw = wrapAngle(patternNavYaw + yaw)
+      } else {
+        yawAngle = wrapAngle(yawAngle + yaw)
+      }
+      let effectiveYaw = yawAngle + patternNavYaw
+      let cosYaw = cos(-effectiveYaw)
+      let sinYaw = sin(-effectiveYaw)
+      let rigRot = simd_float3x3(
+        SIMD3<Float>(cosYaw, 0, sinYaw),
+        SIMD3<Float>(0, 1, 0),
+        SIMD3<Float>(-sinYaw, 0, cosYaw)
+      )
+      let headRight = SIMD3<Float>(
+        lastHeadTransform.columns.0.x,
+        lastHeadTransform.columns.0.y,
+        lastHeadTransform.columns.0.z)
+      let headForward = -SIMD3<Float>(
+        lastHeadTransform.columns.2.x,
+        lastHeadTransform.columns.2.y,
+        lastHeadTransform.columns.2.z)
+      let worldForward = horizontalNormalized(
+        rigRot * headForward,
+        fallbackYaw: effectiveYaw,
+        isRight: false)
+      let worldRight = horizontalNormalized(
+        rigRot * headRight,
+        fallbackYaw: effectiveYaw,
+        isRight: true)
+      let worldUp = SIMD3<Float>(0, 1, 0)
+
+      let stepDelta =
+        -worldForward * (forward * distance)
+        - worldRight * (right * distance)
+        - worldUp * (up * distance)
+      if isPatternNavigationActive {
+        patternNavOffset += stepDelta
+        clampStarseaOffset(isPatternNav: true)
+        patternNavTransform = buildPatternNavTransform()
+      } else {
+        playerOffset += stepDelta
+        clampStarseaOffset(isPatternNav: false)
+        rigTransform = buildRigTransform()
+      }
+    }
+  }
+
   /// One discrete translation/rotation step, used by the window map controls.
   /// `distance` is in pre-acceleration scene units; the renderer scales it by
   /// the selected flight tier, so a tap moves proportionally at every speed.
@@ -311,7 +386,8 @@ class GameManager {
     deltaTime: Float,
     headTransform: simd_float4x4,
     usesLargeWorldBoost: Bool = false,
-    usesWorldMapMovement: Bool = false
+    usesWorldMapMovement: Bool = false,
+    usesStarseaBoatMovement: Bool = false
   ) -> simd_float4x4 {
     controllerQueue.sync {
       lastHeadTransform = headTransform
@@ -319,7 +395,17 @@ class GameManager {
       let secondaryStickInput = applyDeadZone(controllerState.rightStick)
       let superBoostActive = controllerState.leftShoulder && controllerState.rightShoulder
       let movementMultiplier: Float
-      if usesWorldMapMovement {
+      if usesStarseaBoatMovement {
+        let shoulderBoost: Float
+        if superBoostActive {
+          shoulderBoost = starseaDualShoulderMultiplier
+        } else if controllerState.boostActive {
+          shoulderBoost = starseaSingleShoulderMultiplier
+        } else {
+          shoulderBoost = 1.0
+        }
+        movementMultiplier = starseaBaseMovementMultiplier * shoulderBoost
+      } else if usesWorldMapMovement {
         let existingLargeWorldMultiplier =
           (controllerState.leftShoulder ? largeWorldShoulderMovementMultiplier : 1)
           * (controllerState.rightShoulder ? largeWorldShoulderMovementMultiplier : 1)
@@ -343,7 +429,12 @@ class GameManager {
           (controllerState.boostActive ? boostMovementMultiplier : 1.0)
           * (superBoostActive ? superBoostMovementMultiplier : 1.0)
       }
-      let yawMultiplier = controllerState.boostActive ? boostYawMultiplier : 1.0
+      let yawMultiplier: Float
+      if usesStarseaBoatMovement {
+        yawMultiplier = controllerState.boostActive ? 1.4 : 1.0
+      } else {
+        yawMultiplier = controllerState.boostActive ? boostYawMultiplier : 1.0
+      }
 
       let forwardInput = primaryStickInput.y
       let yawInput = primaryStickInput.x
@@ -380,18 +471,6 @@ class GameManager {
         patternNavYaw -= yawInput * yawSpeed * yawMultiplier * turnSpeedReduction * deltaTime
         patternNavYaw = wrapAngle(patternNavYaw)
 
-        // Build world-space direction vectors from the real head transform,
-        // additionally rotated by patternNavYaw so "forward" always tracks the
-        // CURRENT virtual look direction the player sees (frozen rig yaw +
-        // live head rotation + the virtual patternNavYaw twist applied on top
-        // in the shader via patternTransform). Without adding patternNavYaw
-        // here, movement direction stayed pinned to a fixed box-relative
-        // direction even after turning with the left stick, since yawAngle
-        // alone never changes while pattern nav is active — only patternNavYaw
-        // does. Y-axis rotations compose additively, so `yawAngle +
-        // patternNavYaw` is exactly the combined rotation applied to `rd` in
-        // the shader (R(-patternNavYaw) * R(-yawAngle) == R(-(yawAngle +
-        // patternNavYaw))).
         let effectiveYaw = yawAngle + patternNavYaw
         let cosYaw = cos(-effectiveYaw)
         let sinYaw = sin(-effectiveYaw)
@@ -406,15 +485,40 @@ class GameManager {
           headTransform.columns.1.x, headTransform.columns.1.y, headTransform.columns.1.z)
         let headForward = -SIMD3<Float>(
           headTransform.columns.2.x, headTransform.columns.2.y, headTransform.columns.2.z)
-        let worldForward = rigRot * headForward
-        let worldRight = rigRot * headRight
-        let worldUp = rigRot * headUp
+
+        let worldForward: SIMD3<Float>
+        let worldRight: SIMD3<Float>
+        let worldUp: SIMD3<Float>
+        let verticalSpeedScale: Float
+        if usesStarseaBoatMovement {
+          worldForward = horizontalNormalized(
+            rigRot * headForward,
+            fallbackYaw: effectiveYaw,
+            isRight: false)
+          worldRight = horizontalNormalized(
+            rigRot * headRight,
+            fallbackYaw: effectiveYaw,
+            isRight: true)
+          worldUp = SIMD3<Float>(0, 1, 0)
+          verticalSpeedScale = 0.35
+        } else {
+          worldForward = rigRot * headForward
+          worldRight = rigRot * headRight
+          worldUp = rigRot * headUp
+          verticalSpeedScale = 1.0
+        }
 
         patternNavOffset -=
           worldForward * forwardInput * movementSpeed * movementMultiplier * deltaTime
         patternNavOffset -=
           worldRight * strafeInput * movementSpeed * movementMultiplier * deltaTime
-        patternNavOffset -= worldUp * verticalInput * movementSpeed * movementMultiplier * deltaTime
+        patternNavOffset -=
+          worldUp * verticalInput * movementSpeed * movementMultiplier * verticalSpeedScale
+          * deltaTime
+
+        if usesStarseaBoatMovement {
+          clampStarseaOffset(isPatternNav: true)
+        }
 
         patternNavTransform = buildPatternNavTransform()
 
@@ -452,21 +556,114 @@ class GameManager {
         let headForward = -SIMD3<Float>(
           headTransform.columns.2.x, headTransform.columns.2.y, headTransform.columns.2.z)
 
-        let worldForward = rigRotation * headForward
-        let worldRight = rigRotation * headRight
-        let worldUp = rigRotation * headUp
+        let worldForward: SIMD3<Float>
+        let worldRight: SIMD3<Float>
+        let worldUp: SIMD3<Float>
+        let verticalSpeedScale: Float
+        if usesStarseaBoatMovement {
+          worldForward = horizontalNormalized(
+            rigRotation * headForward,
+            fallbackYaw: yawAngle,
+            isRight: false)
+          worldRight = horizontalNormalized(
+            rigRotation * headRight,
+            fallbackYaw: yawAngle,
+            isRight: true)
+          worldUp = SIMD3<Float>(0, 1, 0)
+          verticalSpeedScale = 0.35
+        } else {
+          worldForward = rigRotation * headForward
+          worldRight = rigRotation * headRight
+          worldUp = rigRotation * headUp
+          verticalSpeedScale = 1.0
+        }
 
         var displacement = SIMD3<Float>.zero
         displacement -= worldForward * forwardInput
         displacement -= worldRight * strafeInput
-        displacement -= worldUp * verticalInput
+        displacement -= worldUp * (verticalInput * verticalSpeedScale)
 
         playerOffset += displacement * movementSpeed * movementMultiplier * deltaTime
+
+        if usesStarseaBoatMovement {
+          clampStarseaOffset(isPatternNav: false)
+        }
 
         rigTransform = buildRigTransform()
       }
 
       return rigTransform
+    }
+  }
+
+  private func horizontalNormalized(
+    _ vector: SIMD3<Float>,
+    fallbackYaw: Float,
+    isRight: Bool
+  ) -> SIMD3<Float> {
+    let flat = SIMD3<Float>(vector.x, 0, vector.z)
+    let len = simd_length(flat)
+    if len > 0.001 {
+      return flat / len
+    }
+    let cosYaw = cos(-fallbackYaw)
+    let sinYaw = sin(-fallbackYaw)
+    if isRight {
+      return SIMD3<Float>(cosYaw, 0, sinYaw)
+    } else {
+      return SIMD3<Float>(sinYaw, 0, -cosYaw)
+    }
+  }
+
+  /// Restricts combined player + pattern offset so the player stays near the
+  /// boat's sea-surface band (`[-0.65m, +2.60m]` around deck eye level — never
+  /// flying into the sky or diving underwater), glides smoothly along island
+  /// beaches without clipping inside terrain domes, and stays within the
+  /// cloud-bounded Starsea basin.
+  private func clampStarseaOffset(isPatternNav: Bool) {
+    let cosPY = cos(-patternNavYaw)
+    let sinPY = sin(-patternNavYaw)
+    let rotPlayerXZ = SIMD2<Float>(
+      playerOffset.x * cosPY - playerOffset.z * sinPY,
+      playerOffset.x * sinPY + playerOffset.z * cosPY)
+
+    let cosTotal = cos(-(yawAngle + patternNavYaw))
+    let sinTotal = sin(-(yawAngle + patternNavYaw))
+    let headLocalXZ = SIMD2<Float>(lastHeadTransform.columns.3.x, lastHeadTransform.columns.3.z)
+    let rotHeadXZ = SIMD2<Float>(
+      headLocalXZ.x * cosTotal - headLocalXZ.y * sinTotal,
+      headLocalXZ.x * sinTotal + headLocalXZ.y * cosTotal)
+
+    if isPatternNav {
+      let minOffsetY = -StarseaNavigationConfig.maxVerticalDelta - playerOffset.y
+      let maxOffsetY = -StarseaNavigationConfig.minVerticalDelta - playerOffset.y
+      patternNavOffset.y = min(max(patternNavOffset.y, minOffsetY), maxOffsetY)
+
+      let patXZ = SIMD2<Float>(patternNavOffset.x, patternNavOffset.z)
+      let totalXZ = rotPlayerXZ + patXZ
+      let sceneXZ = rotHeadXZ - totalXZ
+      let resolvedSceneXZ = StarseaNavigationConfig.resolveBoatPosition(sceneXZ)
+      if simd_distance_squared(resolvedSceneXZ, sceneXZ) > 1e-8 {
+        let clampedTotalXZ = rotHeadXZ - resolvedSceneXZ
+        let newPatXZ = clampedTotalXZ - rotPlayerXZ
+        patternNavOffset.x = newPatXZ.x
+        patternNavOffset.z = newPatXZ.y
+      }
+    } else {
+      let minOffsetY = -StarseaNavigationConfig.maxVerticalDelta - patternNavOffset.y
+      let maxOffsetY = -StarseaNavigationConfig.minVerticalDelta - patternNavOffset.y
+      playerOffset.y = min(max(playerOffset.y, minOffsetY), maxOffsetY)
+
+      let patXZ = SIMD2<Float>(patternNavOffset.x, patternNavOffset.z)
+      let totalXZ = rotPlayerXZ + patXZ
+      let sceneXZ = rotHeadXZ - totalXZ
+      let resolvedSceneXZ = StarseaNavigationConfig.resolveBoatPosition(sceneXZ)
+      if simd_distance_squared(resolvedSceneXZ, sceneXZ) > 1e-8 {
+        let clampedTotalXZ = rotHeadXZ - resolvedSceneXZ
+        let targetRotPlayer = clampedTotalXZ - patXZ
+        playerOffset.x = targetRotPlayer.x * cosPY + targetRotPlayer.y * sinPY
+        playerOffset.z = -targetRotPlayer.x * sinPY + targetRotPlayer.y * cosPY
+      }
     }
   }
 

@@ -39,6 +39,7 @@ struct PatternSimulationContext {
   let mapRelocateRequest: MapCoordinate?
   let mapRelocateGeneration: Int
   let mapImagerySource: MapImagerySource
+  let starseaZoneTheme: StarseaZoneTheme
 }
 
 struct PatternRenderContext {
@@ -81,6 +82,8 @@ struct PatternRenderContext {
 protocol VisualPatternController: AnyObject {
   var identifier: VisualPatternKind { get }
   var preferredClearColor: MTLClearColor { get }
+  /// Preferred hardware MSAA sample count (1 = off, 4 = 4x memoryless MSAA on supported Apple GPUs).
+  var preferredRasterSampleCount: Int { get }
 
   func synchronizeState(_ context: PatternSimulationContext)
   func updateSimulation(_ context: PatternSimulationContext)
@@ -97,7 +100,20 @@ protocol VisualPatternController: AnyObject {
 }
 
 extension VisualPatternController {
+  var preferredRasterSampleCount: Int { 1 }
   func synchronizeState(_ context: PatternSimulationContext) {}
   func encodeComputePrepass(commandBuffer: MTLCommandBuffer, context: PatternRenderContext) {}
   func warmupPipeline(device: MTLDevice, commandQueue: MTLCommandQueue) {}
+}
+
+nonisolated enum MultisampleSupport {
+  static func resolvedSampleCount(for device: MTLDevice, requested: Int) -> Int {
+    guard requested > 1,
+      device.supports32BitMSAA,
+      device.supportsTextureSampleCount(requested)
+    else {
+      return 1
+    }
+    return requested
+  }
 }

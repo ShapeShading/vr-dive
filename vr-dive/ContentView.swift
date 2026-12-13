@@ -74,7 +74,10 @@ struct ControlButtonsView: View {
     VStack(spacing: 18) {
       HStack(spacing: 18) {
         Button(action: {
-          if model.selectedPattern == .gyirongDebrisFlow || model.selectedPattern == .worldMap {
+          if model.selectedPattern == .gyirongDebrisFlow
+            || model.selectedPattern == .worldMap
+            || model.selectedPattern == .starsea
+          {
             gameManager.resetNavigation()
           }
           model.reset()
@@ -360,6 +363,78 @@ struct ControlButtonsView: View {
         .task {
           while !Task.isCancelled {
             model.refreshMapStatus()
+            try? await Task.sleep(for: .milliseconds(300))
+          }
+        }
+      }
+
+      if model.selectedPattern == .starsea {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("星海漫游（致敬《星布谷地》星海旅行）")
+            .font(.headline)
+          Text(
+            "乘坐雕花木船航行于漂浮着两万余颗多尺度立体圆润五角星的发光星海，前方为幻彩内湾巨型弯月驿站，四周环布禾夏 H83 区 12 座多阶梯星屿与海面精致漂浮小物。采用 5 层空间四叉树（16m×16m 地块）分级与 4× Memoryless MSAA 抗锯齿：近处地块全 3D 星群与水波高清锐利、带眨眼互动；远处地块平滑切换为柔焦星流光斑，兼顾无跳变视野与 90Hz 低延迟响应。"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          Text(
+            "手柄操作与既有方式一致：左摇杆前进/后退与左右转向，右摇杆左右平移与海面附近上下微调视角（自动限制在船只与海面附近 0.90–4.15 m，防止原地飞升或潜入海底），L1/R1 加速航行。"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+          HStack(spacing: 16) {
+            Text("海域风格")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Picker("海域风格", selection: $model.starseaZoneTheme) {
+              ForEach(StarseaZoneTheme.allCases) { theme in
+                Text(theme.displayName).tag(theme)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 360)
+          }
+
+          HStack(spacing: 10) {
+            Text("窗口快捷控船:")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Button("前进") {
+              gameManager.applyStarseaBoatStep(forward: 1, right: 0, up: 0, yaw: 0, distance: 4.5)
+            }
+            .buttonStyle(.bordered)
+            Button("后退") {
+              gameManager.applyStarseaBoatStep(forward: -1, right: 0, up: 0, yaw: 0, distance: 4.5)
+            }
+            .buttonStyle(.bordered)
+            Button("左转") {
+              gameManager.applyStarseaBoatStep(forward: 0, right: 0, up: 0, yaw: 0.28, distance: 0)
+            }
+            .buttonStyle(.bordered)
+            Button("右转") {
+              gameManager.applyStarseaBoatStep(forward: 0, right: 0, up: 0, yaw: -0.28, distance: 0)
+            }
+            .buttonStyle(.bordered)
+            Button("微升") {
+              gameManager.applyStarseaBoatStep(forward: 0, right: 0, up: 1, yaw: 0, distance: 0.45)
+            }
+            .buttonStyle(.bordered)
+            Button("微降") {
+              gameManager.applyStarseaBoatStep(forward: 0, right: 0, up: -1, yaw: 0, distance: 0.45)
+            }
+            .buttonStyle(.bordered)
+          }
+
+          Text("航行状态: \(model.starseaStatus.isEmpty ? "准备起航…" : model.starseaStatus)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+          while !Task.isCancelled {
+            model.refreshStarseaStatus()
             try? await Task.sleep(for: .milliseconds(300))
           }
         }

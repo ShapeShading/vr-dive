@@ -108,6 +108,7 @@ enum VisualPatternKind: String, CaseIterable, Identifiable {
   case lunarSurface
   case gyirongDebrisFlow
   case worldMap
+  case starsea
   case dynamicBox
   case infiniteMandelbulbZoom
 
@@ -254,6 +255,8 @@ enum VisualPatternKind: String, CaseIterable, Identifiable {
       return "吉隆口岸泥石流（初步重建）"
     case .worldMap:
       return "卫星地形漫游（吉隆出发）"
+    case .starsea:
+      return "星海漫游（星布谷地）"
     case .dynamicBox:
       return "动态着色器"
     case .magneticLinesThatDrawInGold:
@@ -606,7 +609,7 @@ final class PatternCoordinator {
   }
 
   private let queue = DispatchQueue(label: "vr-dive.pattern.coordinator", attributes: .concurrent)
-  private var _current: VisualPatternKind = .worldMap
+  private var _current: VisualPatternKind = .starsea
   private var _isPaused: Bool = false
   private var _shouldReset: Bool = false
   private var _speedMultiplier: Float = 1.0
@@ -802,6 +805,26 @@ final class PatternCoordinator {
   func setMapCurrentCoordinate(_ coordinate: MapCoordinate) {
     queue.async(flags: .barrier) { self._mapCurrentCoordinate = coordinate }
   }
+
+  // ─── Starsea Voyage ───────────────────────────────────────────────────────
+  private var _starseaZoneTheme: StarseaZoneTheme = .hexia
+  private var _starseaStatus: String = ""
+
+  func starseaZoneTheme() -> StarseaZoneTheme {
+    queue.sync { _starseaZoneTheme }
+  }
+
+  func setStarseaZoneTheme(_ theme: StarseaZoneTheme) {
+    queue.async(flags: .barrier) { self._starseaZoneTheme = theme }
+  }
+
+  func starseaStatus() -> String {
+    queue.sync { _starseaStatus }
+  }
+
+  func setStarseaStatus(_ status: String) {
+    queue.async(flags: .barrier) { self._starseaStatus = status }
+  }
 }
 
 @MainActor
@@ -894,6 +917,17 @@ final class PatternMenuModel {
     coordinator.setMapRelocateRequest(coordinate)
   }
 
+  // ─── Starsea Voyage ───────────────────────────────────────────────────────
+  var starseaZoneTheme: StarseaZoneTheme = .hexia {
+    didSet { coordinator.setStarseaZoneTheme(starseaZoneTheme) }
+  }
+  var starseaStatus: String = ""
+
+  func refreshStarseaStatus() {
+    let s = coordinator.starseaStatus()
+    if s != starseaStatus { starseaStatus = s }
+  }
+
   // ─── DynamicBox ──────────────────────────────────────────────────────────
   static let shaderServerBaseURL = "http://192.168.31.49:8888"
   var dynamicBoxAvailableShaders: [String] = ["default"]
@@ -978,6 +1012,7 @@ final class PatternMenuModel {
     self.mapFlightTier = coordinator.mapFlightTier()
     self.mapDetailLevel = coordinator.mapDetailLevel()
     self.mapImagerySource = coordinator.mapImagerySource()
+    self.starseaZoneTheme = coordinator.starseaZoneTheme()
   }
 
   func refreshFromCoordinator() {
@@ -993,6 +1028,7 @@ final class PatternMenuModel {
     mapFlightTier = coordinator.mapFlightTier()
     mapDetailLevel = coordinator.mapDetailLevel()
     mapImagerySource = coordinator.mapImagerySource()
+    starseaZoneTheme = coordinator.starseaZoneTheme()
   }
 
   func reset() {

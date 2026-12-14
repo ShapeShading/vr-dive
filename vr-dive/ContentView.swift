@@ -490,6 +490,88 @@ struct ControlButtonsView: View {
         }
       }
 
+      if model.selectedPattern == .hopfFibration
+        || model.selectedPattern == .mobiusDisk
+        || model.selectedPattern == .breatherSurface
+        || model.selectedPattern == .trefoilManifold
+        || model.selectedPattern == .bianchiPinkallTorus
+        || model.selectedPattern == .dupinCyclide
+        || model.selectedPattern == .enneperMinimal
+        || model.selectedPattern == .boysSurface
+      {
+        VStack(alignment: .leading, spacing: 6) {
+          switch model.selectedPattern {
+          case .hopfFibration:
+            Text("霍普夫纤维丛（S³ → S² 立体投影）")
+              .font(.headline)
+            Text(
+              "按底球面 S² 的 4 层纬线圈控制点生成 72 个两两互不相交、彼此环扣的 Villarceau 三维圆环：球面控制点以极慢速度呼吸演化花瓣波形，晶锥粒子以约 17× 速度顺着各自圆环高速流转，支持手柄直接飞入嵌套环腔内部穿行。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .mobiusDisk:
+            Text("三维莫比乌斯同心圆盘（SO⁺(4,1) 共形变换）")
+              .font(.headline)
+            Text(
+              "以 52 圈等粒子线密度的平面同心圆盘为基底，施加沿半径色散传播的四维球极抬升 + 洛伦兹助推三维共形莫比乌斯空间变换，使每一环始终保持精确三维正圆，同时在扁平圆盘、偏心漏斗与 S 形翻转翼面之间平滑演化。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .breatherSurface:
+            Text("伪球面呼吸子拱廊（Sine-Gordon 常负曲率 K = -1 曲面）")
+              .font(.headline)
+            Text(
+              "由简单正交参数网格经 Bäcklund 非线性波变换生成的六瓣玫瑰窗双螺旋哥特拱廊：36 圈闭合六瓣横肋与 24 条纵向螺旋经线粒子流正交交织，可直接操纵手柄沿中央肋拱长廊穿梭。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .trefoilManifold:
+            Text("四维三叶结流形（S³ 克利福德三股编织曲面）")
+              .font(.headline)
+            Text(
+              "以四维球面 S³ 上的 (2,3) 三叶结为主干展开 3 股各 9 条平行流线的编织曲面缎带，在缓慢四维 SO(4) 旋转下呈现中央中庭与三座宽阔外展拱门，晶锥粒子沿闭合结线高速飞驰。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .bianchiPinkallTorus:
+            Text("比安基-平卡尔花冠环（K ≡ 0 本征平坦 Hopf 环面）")
+              .font(.headline)
+            Text(
+              "将底球面 S² 上的五瓣正弦波闭合曲线经 Hopf 映射提升为 S³ 中高斯曲率恒为零的褶皱莲花环面：由 48 个互不相交的斜向 Villarceau 纤维圆环与 18 圈含 Berry 半程全纯相位的五瓣花冠横截环正交编织，中央留出通透穿行花心。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .dupinCyclide:
+            Text("杜潘圆纹三圆穹顶（Lie 球面几何三向全圆网格）")
+              .font(.headline)
+            Text(
+              "杜潘圆纹曲面是除球面外唯一主曲率线全为正圆的曲面：由 24 圈经向曲率圆、18 圈纬向曲率圆与 18 圈斜向 Villarceau 圆三族严格三维正圆交织成不对称新月穹顶隧道，焦偏心率随时间缓慢呼吸。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .enneperMinimal:
+            Text("恩内佩尔极小花冠（Weierstrass-Bonnet 等距弯曲极小曲面）")
+              .font(.headline)
+            Text(
+              "平均曲率恒为零（H ≡ 0）的二阶六鞍拱恩内佩尔极小曲面：由 32 圈六波网球缝闭合环与 30 条径向花瓣测地回路构成，随 Bonnet 伴随角缓慢作严格等距弯曲（曲面上任意弧长均不发生拉伸变形）。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          case .boysSurface:
+            Text("博伊三叶投影曲面（Bryant-Kusner 实射影平面 ℝℙ² 浸入）")
+              .font(.headline)
+            Text(
+              "致敬 Oberwolfach 数学研究所经典雕塑的 Bryant-Kusner 威尔莫能量最优 ℝℙ² 浸入：34 圈不可定向莫比乌斯环带与 24 条对径无缝闭合射影测地线围绕中央三重交点舒展出三座可自由穿行的螺旋风帽拱腔。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          default:
+            EmptyView()
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
       if model.selectedPattern.supportsOriginCellInspection {
         Toggle(isOn: $model.originCellInspectionEnabled) {
           VStack(alignment: .leading, spacing: 2) {

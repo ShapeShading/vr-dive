@@ -75,9 +75,9 @@ class Renderer {
   private var rigTransform: simd_float4x4 = matrix_identity_float4x4
   private var lastRigUpdateTime: Float = 0
   private static let cubeObjectCount = 48
-  private static let lorenzParticleCount = 400000
-  private static let fourWingParticleCount = 400000
-  private static let aizawaParticleCount = 400000
+  private static let lorenzParticleCount = 24000
+  private static let fourWingParticleCount = 36000
+  private static let aizawaParticleCount = 36000
   private static let julia3DParticleCount = 400000
   private var didLogDrawableLayout = false
   private static let maxFramesInFlight = 3
@@ -1012,6 +1012,102 @@ class Renderer {
         return aizawa
       }
       print("[Renderer] Aizawa attractor pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.hopfFibration] = {
+      if let hopf = try? HopfFibrationRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return hopf
+      }
+      print("[Renderer] HopfFibration pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.mobiusDisk] = {
+      if let mobiusDisk = try? MobiusDiskRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return mobiusDisk
+      }
+      print("[Renderer] MobiusDisk pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.breatherSurface] = {
+      if let breather = try? BreatherSurfaceRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return breather
+      }
+      print("[Renderer] BreatherSurface pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.trefoilManifold] = {
+      if let trefoil = try? TrefoilManifoldRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return trefoil
+      }
+      print("[Renderer] TrefoilManifold pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.bianchiPinkallTorus] = {
+      if let bp = try? BianchiPinkallRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return bp
+      }
+      print("[Renderer] BianchiPinkallTorus pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.dupinCyclide] = {
+      if let dupin = try? DupinCyclideRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return dupin
+      }
+      print("[Renderer] DupinCyclide pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.enneperMinimal] = {
+      if let enneper = try? EnneperMinimalRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return enneper
+      }
+      print("[Renderer] EnneperMinimal pattern unavailable.")
+      return nil
+    }
+
+    deferredBuilders[.boysSurface] = {
+      if let boys = try? BoysSurfaceRenderer(
+        device: device,
+        library: library,
+        maxViewCount: maxViewCount
+      ) {
+        return boys
+      }
+      print("[Renderer] BoysSurface pattern unavailable.")
       return nil
     }
 

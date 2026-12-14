@@ -114,4 +114,83 @@ struct MeshGeometryFactory {
 
     return (vertexBuffer, indexBuffer, indices.count)
   }
+
+  /// Builds an 8-faceted streamlined crystal dart aligned along local +Z (the trajectory tangent).
+  /// Unlike `makeOctahedron` (which shared 6 vertices so flat-shaded provoking vertices collapsed
+  /// all 8 triangles into only 2 normals), every triangle here owns 3 dedicated vertices with its
+  /// exact outward geometric face normal (`24` vertices, `24` indices, CCW winding).
+  static func makeStreamlinedCrystalGeometry(
+    forwardLength: Float = 0.58,
+    tailLength: Float = 0.42,
+    lateralRadius: Float = 0.25,
+    waistOffsetZ: Float = 0.05
+  ) -> (vertices: [MeshVertex], indices: [UInt16]) {
+    let nose = SIMD3<Float>(0, 0, forwardLength)
+    let tail = SIMD3<Float>(0, 0, -tailLength)
+    let ring: [SIMD3<Float>] = [
+      SIMD3<Float>(lateralRadius, 0, waistOffsetZ),
+      SIMD3<Float>(0, lateralRadius, waistOffsetZ),
+      SIMD3<Float>(-lateralRadius, 0, waistOffsetZ),
+      SIMD3<Float>(0, -lateralRadius, waistOffsetZ),
+    ]
+
+    var vertices: [MeshVertex] = []
+    vertices.reserveCapacity(24)
+    var indices: [UInt16] = []
+    indices.reserveCapacity(24)
+
+    func appendFace(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) {
+      let normal = simd_normalize(simd_cross(b - a, c - a))
+      let base = UInt16(vertices.count)
+      vertices.append(MeshVertex(position: a, normal: normal))
+      vertices.append(MeshVertex(position: b, normal: normal))
+      vertices.append(MeshVertex(position: c, normal: normal))
+      indices.append(base)
+      indices.append(base + 1)
+      indices.append(base + 2)
+    }
+
+    // 4 forward prow facets (CCW viewed from outside)
+    for i in 0..<4 {
+      let next = (i + 1) & 3
+      appendFace(nose, ring[i], ring[next])
+    }
+
+    // 4 tapered tail facets (CCW viewed from outside)
+    for i in 0..<4 {
+      let next = (i + 1) & 3
+      appendFace(tail, ring[next], ring[i])
+    }
+
+    return (vertices, indices)
+  }
+
+  static func makeStreamlinedCrystal(
+    device: MTLDevice,
+    forwardLength: Float = 0.58,
+    tailLength: Float = 0.42,
+    lateralRadius: Float = 0.25,
+    waistOffsetZ: Float = 0.05
+  ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
+    let (vertices, indices) = makeStreamlinedCrystalGeometry(
+      forwardLength: forwardLength,
+      tailLength: tailLength,
+      lateralRadius: lateralRadius,
+      waistOffsetZ: waistOffsetZ
+    )
+
+    let vertexBuffer = device.makeBuffer(
+      bytes: vertices,
+      length: MemoryLayout<MeshVertex>.stride * vertices.count,
+      options: [.storageModeShared]
+    )!
+
+    let indexBuffer = device.makeBuffer(
+      bytes: indices,
+      length: MemoryLayout<UInt16>.stride * indices.count,
+      options: [.storageModeShared]
+    )!
+
+    return (vertexBuffer, indexBuffer, indices.count)
+  }
 }

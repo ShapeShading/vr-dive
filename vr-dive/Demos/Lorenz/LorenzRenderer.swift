@@ -4,140 +4,138 @@ import simd
 final class LorenzRenderer: VisualPatternController {
   let identifier: VisualPatternKind = .lorenzAttractor
   let preferredClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+  let preferredRasterSampleCount: Int
 
   private let objectPipelineState: MTLRenderPipelineState
-  private let computePipelineState: MTLComputePipelineState
   private let depthStencilState: MTLDepthStencilState
   private let meshVertexBuffer: MTLBuffer
   private let meshIndexBuffer: MTLBuffer
   private let meshIndexCount: Int
-  private let particleStateBuffer: MTLBuffer
-  private var lastSimulationTimestamp: Float = 0
+  private let trajectoryRingBuffer: MTLBuffer
+  private let trajectoryEngine: AttractorTrajectoryEngine
   private let particleCount: Int
-  private let device: MTLDevice
-  private let sigma: Float = 10.0
-  private let beta: Float = 8.0 / 3.0
-  private let rho: Float = 28.0
-  private let worldScale: Float = 0.24  // Larger scale (4x previous 0.06)
-  private let resetRadius: Float = 60.0  // Increased reset radius
-  private let noiseAmplitude: Float = 0.18
-  private let minDeltaTime: Float = 1.0 / 600.0
-  private let maxDeltaTime: Float = 1.0 / 45.0
-  private let damping: Float = 1.0  // No damping to preserve chaotic motion
   private let maxViewCount: Int
 
   init(device: MTLDevice, library: MTLLibrary, particleCount: Int, maxViewCount: Int) throws {
-    self.particleCount = particleCount
-    self.device = device
+    self.particleCount = max(1, particleCount)
     self.maxViewCount = max(1, maxViewCount)
+    let sampleCount = MultisampleSupport.resolvedSampleCount(for: device, requested: 4)
+    self.preferredRasterSampleCount = sampleCount
+
     objectPipelineState = try LorenzRenderer.makeObjectPipelineState(
-      device: device, library: library, maxViewCount: self.maxViewCount)
-    computePipelineState = try LorenzRenderer.makeComputePipelineState(
-      device: device, library: library)
+      device: device,
+      library: library,
+      maxViewCount: self.maxViewCount,
+      sampleCount: sampleCount
+    )
     depthStencilState = LorenzRenderer.makeDepthStencilState(device: device)
 
-    let geometry = MeshGeometryFactory.makeOctahedron(device: device)
+    let geometry = MeshGeometryFactory.makeStreamlinedCrystal(device: device)
     meshVertexBuffer = geometry.vertexBuffer
     meshIndexBuffer = geometry.indexBuffer
     meshIndexCount = geometry.indexCount
 
-    particleStateBuffer = LorenzRenderer.makeInitialParticleStates(
-      device: device,
-      count: particleCount,
-      worldScale: worldScale
+    let config = AttractorSystemConfig.lorenz(
+      sigma: 10.0,
+      beta: 8.0 / 3.0,
+      rho: 28.0,
+      worldScale: 0.24
+    )
+    let ringNodeCount = config.streamCount * config.ringCapacity
+    guard
+      let ringBuffer = device.makeBuffer(
+        length: MemoryLayout<AttractorRingNode>.stride * ringNodeCount,
+        options: [.storageModeShared]
+      )
+    else {
+      throw NSError(domain: "LorenzRenderer", code: -1)
+    }
+    trajectoryRingBuffer = ringBuffer
+    let ringPtr = ringBuffer.contents().bindMemory(
+      to: AttractorRingNode.self,
+      capacity: ringNodeCount
+    )
+    trajectoryEngine = AttractorTrajectoryEngine(
+      config: config,
+      totalParticles: self.particleCount,
+      initialStorage: ringPtr
     )
   }
 
   func updateSimulation(_ context: PatternSimulationContext) {
-    let elapsed = max(0, context.time - lastSimulationTimestamp)
-    // Speed up simulation for better visual effect
-    let clampedDeltaTime = min(max(elapsed, minDeltaTime), maxDeltaTime) * 0.2
-    guard clampedDeltaTime > 0 else { return }
-
-    var uniforms = LorenzUniforms(
-      deltaTime: clampedDeltaTime,
-      globalTime: context.time,
-      particleCount: UInt32(particleCount),
-      sigma: sigma,
-      beta: beta,
-      rho: rho,
-      damping: damping,
-      worldScale: worldScale,
-      resetRadius: resetRadius,
-      noiseAmplitude: noiseAmplitude,
-      padding: 0
+    let ringPtr = trajectoryRingBuffer.contents().bindMemory(
+      to: AttractorRingNode.self,
+      capacity: trajectoryEngine.totalRingNodeCount
     )
-
-    guard let commandBuffer = context.commandQueue.makeCommandBuffer(),
-      let encoder = commandBuffer.makeComputeCommandEncoder()
-    else { return }
-
-    encoder.setComputePipelineState(computePipelineState)
-    encoder.setBuffer(particleStateBuffer, offset: 0, index: 0)
-    encoder.setBytes(&uniforms, length: MemoryLayout<LorenzUniforms>.stride, index: 1)
-
-    let threadsPerGroup = min(computePipelineState.maxTotalThreadsPerThreadgroup, 64)
-    let threadgroups = MTLSize(
-      width: (particleCount + threadsPerGroup - 1) / threadsPerGroup,
-      height: 1,
-      depth: 1
+    trajectoryEngine.update(
+      currentTime: context.time,
+      speedMultiplier: context.speedMultiplier,
+      storage: ringPtr
     )
-
-    encoder.dispatchThreadgroups(
-      threadgroups, threadsPerThreadgroup: MTLSize(width: threadsPerGroup, height: 1, depth: 1))
-    encoder.endEncoding()
-    commandBuffer.commit()
-    commandBuffer.waitUntilCompleted()
-
-    lastSimulationTimestamp = context.time
   }
 
   func resetToInitialState() {
-    let newBuffer = LorenzRenderer.makeInitialParticleStates(
-      device: device,
-      count: particleCount,
-      worldScale: worldScale
+    let ringPtr = trajectoryRingBuffer.contents().bindMemory(
+      to: AttractorRingNode.self,
+      capacity: trajectoryEngine.totalRingNodeCount
     )
-    // Copy new initial states to existing buffer
-    memcpy(
-      particleStateBuffer.contents(),
-      newBuffer.contents(),
-      MemoryLayout<LorenzParticleState>.stride * particleCount
-    )
-    lastSimulationTimestamp = 0
+    trajectoryEngine.reset(into: ringPtr)
   }
 
   func encodeFrame(encoder: MTLRenderCommandEncoder, context: PatternRenderContext) {
-    encodeObjects(with: encoder, context: context)
-  }
-
-  private func encodeObjects(with encoder: MTLRenderCommandEncoder, context: PatternRenderContext) {
     encoder.setRenderPipelineState(objectPipelineState)
     encoder.setDepthStencilState(depthStencilState)
-    encoder.setCullMode(.none)
+    encoder.setCullMode(.back)
     encoder.setFrontFacing(.counterClockwise)
 
     encoder.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
-    encoder.setVertexBuffer(particleStateBuffer, offset: 0, index: 1)
+    encoder.setVertexBuffer(trajectoryRingBuffer, offset: 0, index: 1)
 
     context.applyViewConfiguration(on: encoder)
 
-    var sceneUniforms = SceneUniforms(
+    let viewCount = max(context.viewData.viewCount, 1)
+    var uniforms = trajectoryEngine.makeStreamUniforms(
       time: context.time,
-      layerCount: UInt32(context.viewData.viewCount)
+      layerCount: viewCount
     )
-    var viewMatrices = context.viewData.viewProjectionMatrices
+
+    let navTransform = context.patternNavigationTransform
+    var viewMatrices = context.viewData.viewProjectionMatrices.map { $0 * navTransform }
     if viewMatrices.isEmpty {
-      viewMatrices = [matrix_identity_float4x4]
+      viewMatrices = [navTransform]
     }
 
-    encoder.setVertexBytes(&sceneUniforms, length: MemoryLayout<SceneUniforms>.stride, index: 2)
+    let invNav = navTransform.inverse
+    var eyePositions: [SIMD4<Float>] = context.viewData.viewToWorldTransforms.map { viewToWorld in
+      let worldEye = viewToWorld.columns.3
+      let localEye = invNav * SIMD4<Float>(worldEye.x, worldEye.y, worldEye.z, 1.0)
+      return SIMD4<Float>(localEye.x, localEye.y, localEye.z, 1.0)
+    }
+    if eyePositions.isEmpty {
+      let localEye = invNav * SIMD4<Float>(0.0, 0.0, 0.4, 1.0)
+      eyePositions = [SIMD4<Float>(localEye.x, localEye.y, localEye.z, 1.0)]
+    }
+
+    encoder.setVertexBytes(
+      &uniforms,
+      length: MemoryLayout<AttractorStreamUniforms>.stride,
+      index: 2
+    )
     viewMatrices.withUnsafeBytes {
       if let baseAddress = $0.baseAddress, $0.count > 0 {
         encoder.setVertexBytes(baseAddress, length: $0.count, index: 3)
       }
     }
-    encoder.setFragmentBytes(&sceneUniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+    eyePositions.withUnsafeBytes {
+      if let baseAddress = $0.baseAddress, $0.count > 0 {
+        encoder.setVertexBytes(baseAddress, length: $0.count, index: 4)
+      }
+    }
+    encoder.setFragmentBytes(
+      &uniforms,
+      length: MemoryLayout<AttractorStreamUniforms>.stride,
+      index: 0
+    )
 
     encoder.drawIndexedPrimitives(
       type: .triangle,
@@ -154,16 +152,16 @@ extension LorenzRenderer {
   fileprivate static func makeObjectPipelineState(
     device: MTLDevice,
     library: MTLLibrary,
-    maxViewCount: Int
-  ) throws
-    -> MTLRenderPipelineState
-  {
+    maxViewCount: Int,
+    sampleCount: Int
+  ) throws -> MTLRenderPipelineState {
     let descriptor = MTLRenderPipelineDescriptor()
     descriptor.vertexFunction = library.makeFunction(name: "lorenzVertexShader")
     descriptor.fragmentFunction = library.makeFunction(name: "lorenzFragmentShader")
     descriptor.colorAttachments[0].pixelFormat = .rgba16Float
-    descriptor.colorAttachments[0].isBlendingEnabled = false  // Disable blending for opaque rendering
+    descriptor.colorAttachments[0].isBlendingEnabled = false
     descriptor.depthAttachmentPixelFormat = .depth32Float
+    descriptor.rasterSampleCount = max(sampleCount, 1)
     descriptor.inputPrimitiveTopology = .triangle
 
     let vertexDescriptor = MTLVertexDescriptor()
@@ -180,88 +178,10 @@ extension LorenzRenderer {
     return try device.makeRenderPipelineState(descriptor: descriptor)
   }
 
-  fileprivate static func makeComputePipelineState(device: MTLDevice, library: MTLLibrary) throws
-    -> MTLComputePipelineState
-  {
-    let function = library.makeFunction(name: "integrateLorenzAttractor")!
-    return try device.makeComputePipelineState(function: function)
-  }
-
   fileprivate static func makeDepthStencilState(device: MTLDevice) -> MTLDepthStencilState {
     let descriptor = MTLDepthStencilDescriptor()
     descriptor.depthCompareFunction = .greater
-    descriptor.isDepthWriteEnabled = true  // Enable depth write for correct occlusion
+    descriptor.isDepthWriteEnabled = true
     return device.makeDepthStencilState(descriptor: descriptor)!
-  }
-
-  fileprivate static func makeInitialParticleStates(
-    device: MTLDevice, count: Int, worldScale: Float
-  ) -> MTLBuffer {
-    // Lorenz parameters (same as shader)
-    let sigma: Float = 10.0
-    let beta: Float = 8.0 / 3.0
-    let rho: Float = 28.0
-    let dt: Float = 0.001  // Small step for trajectory
-
-    // Create 16 trajectory groups
-    let numGroups = 16
-    let particlesPerGroup = count / numGroups
-
-    var states: [LorenzParticleState] = []
-    states.reserveCapacity(count)
-
-    for groupIndex in 0..<numGroups {
-      // Random starting point in attractor space (not scaled)
-      var x: Float = Float.random(in: -10...10)
-      var y: Float = Float.random(in: -10...10)
-      var z: Float = Float.random(in: 20...35)
-
-      let groupSize =
-        (groupIndex == numGroups - 1) ? (count - groupIndex * particlesPerGroup) : particlesPerGroup
-
-      for _ in 0..<groupSize {
-        // Current position in attractor space
-        let attractorPosition = SIMD3<Float>(x, y, z)
-        // Scale to world space
-        let worldPosition = attractorPosition * worldScale
-
-        let isSpecial = Float.random(in: 0...1) < 0.03
-        let scale: Float
-        if isSpecial {
-          scale = Float.random(in: 0.18...0.27)
-        } else {
-          scale = Float.random(in: 0.09...0.15)
-        }
-
-        let rotation = atan2(attractorPosition.z, attractorPosition.x)
-        let seed = SIMD3<Float>(
-          Float.random(in: 0...10_000),
-          Float.random(in: 0...10_000),
-          Float.random(in: 0...10_000)
-        )
-        states.append(
-          LorenzParticleState(
-            positionAndScale: SIMD4<Float>(
-              worldPosition.x, worldPosition.y, worldPosition.z, scale),
-            seedAndPhase: SIMD4<Float>(seed.x, seed.y, seed.z, rotation)
-          )
-        )
-
-        // Integrate Lorenz equations in attractor space
-        let dx = sigma * (y - x)
-        let dy = x * (rho - z) - y
-        let dz = x * y - beta * z
-
-        x += dx * dt
-        y += dy * dt
-        z += dz * dt
-      }
-    }
-
-    return device.makeBuffer(
-      bytes: states,
-      length: MemoryLayout<LorenzParticleState>.stride * states.count,
-      options: [.storageModeShared]
-    )!
   }
 }

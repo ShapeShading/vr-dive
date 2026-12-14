@@ -14,6 +14,14 @@ enum VisualPatternKind: String, CaseIterable, Identifiable {
   case lorenzAttractor
   case fourWingAttractor
   case aizawaAttractor
+  case hopfFibration
+  case mobiusDisk
+  case breatherSurface
+  case trefoilManifold
+  case bianchiPinkallTorus
+  case dupinCyclide
+  case enneperMinimal
+  case boysSurface
   case julia3D
   case pagoda
   case tetris3D
@@ -149,6 +157,22 @@ enum VisualPatternKind: String, CaseIterable, Identifiable {
       return "Four-Wing Attractor"
     case .aizawaAttractor:
       return "Aizawa 吸引子"
+    case .hopfFibration:
+      return "霍普夫纤维丛 (Hopf)"
+    case .mobiusDisk:
+      return "莫比乌斯同心圆盘"
+    case .breatherSurface:
+      return "伪球面呼吸子拱廊"
+    case .trefoilManifold:
+      return "四维三叶结流形"
+    case .bianchiPinkallTorus:
+      return "比安基-平卡尔花冠环"
+    case .dupinCyclide:
+      return "杜潘圆纹三圆穹顶"
+    case .enneperMinimal:
+      return "恩内佩尔极小花冠"
+    case .boysSurface:
+      return "博伊三叶投影曲面"
     case .julia3D:
       return "Julia 3D"
     case .pagoda:
